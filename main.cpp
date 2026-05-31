@@ -95,6 +95,11 @@ struct UIState {
     bool dragging       = false;
     Vector2 dragOffset  = {0,0};
 
+    // palette drag-to-scene
+    bool paletteDragging  = false;
+    int  paletteDragIndex = -1;
+    Vector2 paletteDragPos = {0,0};
+
     // status bar
     std::string statusMsg;
     float statusTimer = 0.0f;
@@ -208,8 +213,8 @@ bool loadJSON(UIState& ui, Animator& anim, const std::string& filepath){
 
 // ─── Drawing helpers ───────────────────────────────────────────────────────────
 static void drawTextBox(Rectangle r, const char* text, bool active, Color border){
-    DrawRectangleRec(r, active ? Color{240,245,255,255} : Color{30,30,30,255});
-    DrawRectangleLinesEx(r, 1, border);
+    DrawRectangleRec(r, Color{30,30,30,255});
+    DrawRectangleLinesEx(r, active ? 1.5f : 1.0f, border);
     DrawText(text, (int)r.x+6, (int)r.y+6, 14, WHITE);
     if(active){
         // blinking cursor
@@ -323,7 +328,8 @@ int main(){
         }
 
         // ── Scene drag ───────────────────────────────────────────────────────
-        if(IsMouseButtonPressed(MOUSE_LEFT_BUTTON) && CheckCollisionPointRec(mouse,sceneRect)){
+        if(IsMouseButtonPressed(MOUSE_LEFT_BUTTON) && CheckCollisionPointRec(mouse,sceneRect)
+           && !ui.paletteDragging){
             ui.selectedScene = -1;
             for(int i=(int)ui.scene.size()-1;i>=0;i--){
                 auto& sp = ui.scene[i];
@@ -428,21 +434,64 @@ int main(){
         // Palette grid: 3 columns of 64x80 cells
         float cellW = (LEFTW-8)/3.0f;
         float cellH = 80;
+        int deleteIndex = -1;
         for(int i=0;i<(int)ui.sheets.size();i++){
             int col = i%3, row2 = i/3;
             Rectangle cell={4+col*cellW, (float)ly+row2*cellH, cellW-2, cellH-2};
-            if(IsMouseButtonPressed(MOUSE_LEFT_BUTTON)&&CheckCollisionPointRec(mouse,cell)){
-                ui.selectedPalette=i;
-                // drag-click: add copy to scene center
-                if(IsMouseButtonPressed(MOUSE_LEFT_BUTTON)){
-                    PlacedSprite ps = ui.sheets[i];
-                    ps.position = {SCENEW/2.0f-ps.sheet.frame_width/2,
-                                   SCENEH/2.0f-ps.sheet.frame_height/2};
-                    ui.scene.push_back(ps);
-                    ui.selectedScene=(int)ui.scene.size()-1;
+
+            // X button top-right corner
+            Rectangle xBtn={cell.x+cell.width-14, cell.y+2, 12, 12};
+            bool xHover = CheckCollisionPointRec(mouse, xBtn);
+
+            if(IsMouseButtonPressed(MOUSE_LEFT_BUTTON)){
+                if(xHover){
+                    deleteIndex = i;
+                } else if(CheckCollisionPointRec(mouse,cell)){
+                    ui.selectedPalette = i;
+                    ui.paletteDragging  = true;
+                    ui.paletteDragIndex = i;
+                    ui.paletteDragPos   = mouse;
                 }
             }
+
             drawSpriteCell(ui.sheets[i], cell, ui.selectedPalette==i);
+
+            // Draw X button on top
+            DrawRectangleRec(xBtn, xHover ? Color{200,50,50,255} : Color{120,40,40,220});
+            DrawText("x", (int)xBtn.x+3, (int)xBtn.y+1, 10, WHITE);
+        }
+
+        // Track palette drag ghost
+        if(ui.paletteDragging && IsMouseButtonDown(MOUSE_LEFT_BUTTON)){
+            ui.paletteDragPos = mouse;
+        }
+        if(ui.paletteDragging && IsMouseButtonReleased(MOUSE_LEFT_BUTTON)){
+            // Dropped into scene
+            if(CheckCollisionPointRec(mouse, sceneRect) && ui.paletteDragIndex >= 0){
+                PlacedSprite ps = ui.sheets[ui.paletteDragIndex];
+                ps.position = {mouse.x - sceneRect.x - ps.sheet.frame_width/2,
+                               mouse.y - sceneRect.y - ps.sheet.frame_height/2};
+                ui.scene.push_back(ps);
+                ui.selectedScene = (int)ui.scene.size()-1;
+            }
+            ui.paletteDragging  = false;
+            ui.paletteDragIndex = -1;
+        }
+
+        // Delete palette cell and its matching scene sprite
+        if(deleteIndex >= 0){
+            std::string deletedPath = ui.sheets[deleteIndex].sheet.path;
+            ui.sheets[deleteIndex].sheet.unload();
+            ui.sheets.erase(ui.sheets.begin()+deleteIndex);
+            if(ui.selectedPalette >= (int)ui.sheets.size())
+                ui.selectedPalette = (int)ui.sheets.size()-1;
+
+            if(ui.selectedScene >= 0 && ui.selectedScene < (int)ui.scene.size()
+               && ui.scene[ui.selectedScene].sheet.path == deletedPath){
+                ui.scene[ui.selectedScene].sheet.unload();
+                ui.scene.erase(ui.scene.begin()+ui.selectedScene);
+                ui.selectedScene = -1;
+            }
         }
 
         // ── Scene ─────────────────────────────────────────────────────────────
@@ -547,13 +596,29 @@ int main(){
             ry+=42;
         }
 
+        // ── Palette drag ghost ────────────────────────────────────────────────
+        if(ui.paletteDragging && ui.paletteDragIndex >= 0
+           && ui.paletteDragIndex < (int)ui.sheets.size()){
+            auto& ps = ui.sheets[ui.paletteDragIndex];
+            if(ps.sheet.valid()){
+                Rectangle uv = anim.getFrameUV(ps.sheet);
+                Vector2 ghostPos = {
+                    ui.paletteDragPos.x - ps.sheet.frame_width/2,
+                    ui.paletteDragPos.y - ps.sheet.frame_height/2
+                };
+                DrawTextureRec(ps.sheet.texture, uv, ghostPos, Color{255,255,255,160});
+                DrawRectangleLines((int)ghostPos.x,(int)ghostPos.y,
+                    (int)ps.sheet.frame_width,(int)ps.sheet.frame_height, SKYBLUE);
+            }
+        }
+
         // ── Status bar ────────────────────────────────────────────────────────
         DrawRectangleRec(statusBar, Color{22,22,22,255});
         DrawLine(0,H-STATUSBAR,W,H-STATUSBAR,Color{50,50,50,255});
         if(ui.statusTimer>0)
             DrawText(ui.statusMsg.c_str(), 8, H-STATUSBAR+5, 12, SKYBLUE);
-        DrawText("Arrows/WASD: move | Click palette to place | Drag sprites | Save/Load JSON",
-                 W/2-220, H-STATUSBAR+5, 11, Color{70,70,70,255});
+        DrawText("Arrows/WASD: move | Drag from palette to scene | Save/Load JSON",
+                 W/2-180, H-STATUSBAR+5, 11, Color{70,70,70,255});
 
         EndDrawing();
     }
